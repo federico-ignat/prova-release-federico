@@ -1,133 +1,382 @@
-name: Genera PDF Release Notes per ISO 27001
+#!/usr/bin/env python3
+"""Genera la Scheda di Rilascio PDF leggendo da GitHub i dati tracciabili
+richiesti dalla procedura (Revisione 4): autore, revisori, approvazioni,
+merge e deployment. Le informazioni non determinabili automaticamente
+restano "DA COMPILARE".
+"""
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+from xml.sax.saxutils import escape
 
-on:
-  workflow_dispatch:
-    inputs:
-      tag_name:
-        description: Tag della release
-        required: true
-        default: v0.0-test
-      release_name:
-        description: Titolo della release
-        required: false
-        default: Rilascio di prova
-  release:
-    types: [published]
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER, TA_LEFT
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-permissions:
-  contents: write
-  pull-requests: read
-  deployments: read
+TODO = "DA COMPILARE"
+OK = "CONFORME"
+KO = "NON CONFORME"
+CHECK = "DA VERIFICARE"
 
-concurrency:
-  group: release-pdf-${{ github.event.release.tag_name || inputs.tag_name }}
-  cancel-in-progress: false
 
-jobs:
-  verifica-major:
-    runs-on: ubuntu-latest
-    outputs:
-      tag_name: ${{ steps.check.outputs.tag_name }}
-      is_major: ${{ steps.check.outputs.is_major }}
-    steps:
-      - name: Verifica che sia una Major Release
-        id: check
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_TAG: ${{ github.event.release.tag_name }}
-          INPUT_TAG: ${{ inputs.tag_name }}
-        run: |
-          if [ "$EVENT_NAME" = "release" ]; then
-            tag_name="${EVENT_TAG:-}"
-          else
-            tag_name="${INPUT_TAG:-}"
-          fi
+# ---------------------------------------------------------------- utilità
+def env(name, default=""):
+    return (os.environ.get(name) or default).strip()
 
-          if [ -z "$tag_name" ]; then
-            echo "::error::Il tag della release è vuoto."
-            exit 1
-          fi
 
-          # Major: vN.0 oppure vN.0.0 (adatta la regex al tuo schema di versionamento)
-          is_major=false
-          if [[ "$tag_name" =~ ^v?[0-9]+(\.0){1,2}$ ]]; then
-            is_major=true
-          fi
-          # Il lancio manuale serve per i test: genera sempre il documento
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            is_major=true
-          fi
+def run(cmd):
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    return res.stdout.strip() if res.returncode == 0 else ""
 
-          if [ "$is_major" = "false" ]; then
-            echo "Il tag $tag_name non è una Major Release: documenti SSI-8x non generati."
-          fi
 
-          printf 'tag_name=%s\n' "$tag_name" >> "$GITHUB_OUTPUT"
-          printf 'is_major=%s\n' "$is_major" >> "$GITHUB_OUTPUT"
+def gh(path):
+    """Chiama la GitHub API con gh. Ritorna una lista/dict oppure None."""
+    res = subprocess.run(
+        ["gh", "api", "--paginate", "--slurp", path],
+        capture_output=True, text=True,
+    )
+    if res.returncode != 0:
+        print(f"::warning::Chiamata API non riuscita: {path}")
+        return None
+    try:
+        data = json.loads(res.stdout)
+    except json.JSONDecodeError:
+        return None
+    # --slurp restituisce una lista di pagine: le appiattisco
+    if isinstance(data, list) and data and all(isinstance(p, list) for p in data):
+        return [item for page in data for item in page]
+    if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
+        return data[0]
+    return data
 
-  build-pdf:
-    needs: verifica-major
-    if: needs.verifica-major.outputs.is_major == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
 
-    steps:
-      - name: Checkout del codice
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+def day(value):
+    return value[:10] if value else TODO
 
-      - name: Verifica che il tag esista
-        shell: bash
-        env:
-          TAG_NAME: ${{ needs.verifica-major.outputs.tag_name }}
-        run: |
-          git fetch --tags --force
-          if ! git rev-parse --verify "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
-            echo "::error::Il tag ${TAG_NAME} non esiste nel repository."
-            exit 1
-          fi
 
-      - name: Configura Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.10"
+def split_users(value):
+    return [u.strip().lower() for u in re.split(r"[,\s]+", value) if u.strip()]
 
-      - name: Installa libreria PDF
-        run: python -m pip install --disable-pip-version-check reportlab
 
-      - name: Genera il documento PDF di rilascio
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPOSITORY: ${{ github.repository }}
-          TAG_NAME: ${{ needs.verifica-major.outputs.tag_name }}
-          RELEASE_NAME: ${{ github.event.release.name || inputs.release_name }}
-          RELEASE_DATE: ${{ github.event.release.published_at }}
-          # Variabili da creare in Settings > Secrets and variables > Actions > Variables
-          # (uno o più login GitHub separati da virgola)
-          DEPLOYMENT_OWNER: ${{ vars.DEPLOYMENT_OWNER }}
-          BACKUP_DEPLOYMENT_OWNER: ${{ vars.BACKUP_DEPLOYMENT_OWNER }}
-          ICT_MANAGER: ${{ vars.ICT_MANAGER }}
-          PDF_AUTHOR: ${{ vars.PDF_AUTHOR }}
-        run: python3 scripts/genera_scheda_rilascio.py
+# ------------------------------------------------------- raccolta dati GitHub
+def find_commits(tag):
+    sha = run(["git", "rev-list", "-n", "1", f"refs/tags/{tag}"])
+    prev = run(["git", "describe", "--tags", "--abbrev=0", f"{tag}^"])
+    rng = f"{prev}..{tag}" if prev else tag
+    commits = run(["git", "rev-list", rng]).splitlines()[:200]
+    return sha, prev, commits or ([sha] if sha else [])
 
-      - name: Allega PDF ed Excel alla Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.verifica-major.outputs.tag_name }}
-          files: |
-            Scheda_Rilascio_*.pdf
-            Gestione_cambiamenti.xlsx.ods
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Conserva i documenti come artefatto della release
-        uses: actions/upload-artifact@v4
-        with:
-          name: documenti-release-${{ needs.verifica-major.outputs.tag_name }}
-          path: |
-            Scheda_Rilascio_*.pdf
-            Gestione_cambiamenti.xlsx.ods
-          if-no-files-found: error
-          retention-days: 90
+def collect_pull_requests(repo, commits):
+    numbers = set()
+    for commit in commits:
+        pulls = gh(f"repos/{repo}/commits/{commit}/pulls") or []
+        for pr in pulls:
+            if isinstance(pr, dict) and pr.get("number"):
+                numbers.add(pr["number"])
+
+    result = []
+    for number in sorted(numbers):
+        pr = gh(f"repos/{repo}/pulls/{number}")
+        if not isinstance(pr, dict) or not pr.get("merged_at"):
+            continue
+        reviews = gh(f"repos/{repo}/pulls/{number}/reviews") or []
+        latest = {}
+        for rev in reviews:
+            user = (rev.get("user") or {}).get("login")
+            if user:
+                latest[user] = rev  # l'ultimo stato per revisore
+        result.append({
+            "number": number,
+            "title": pr.get("title", ""),
+            "author": (pr.get("user") or {}).get("login", "N/D"),
+            "merged_by": (pr.get("merged_by") or {}).get("login", "N/D"),
+            "created_at": pr.get("created_at"),
+            "merged_at": pr.get("merged_at"),
+            "branch": (pr.get("head") or {}).get("ref", "N/D"),
+            "reviewers": {u: r.get("state", "") for u, r in latest.items()},
+            "approval_dates": {
+                u: r.get("submitted_at") for u, r in latest.items()
+                if r.get("state") == "APPROVED"
+            },
+        })
+    return result
+
+
+def collect_deployments(repo, sha):
+    if not sha:
+        return []
+    deployments = gh(f"repos/{repo}/deployments?sha={sha}") or []
+    result = []
+    for dep in deployments:
+        if not isinstance(dep, dict):
+            continue
+        statuses = gh(f"repos/{repo}/deployments/{dep['id']}/statuses") or []
+        state = statuses[0].get("state") if statuses else "N/D"
+        result.append({
+            "environment": dep.get("environment", "N/D"),
+            "creator": (dep.get("creator") or {}).get("login", "N/D"),
+            "created_at": dep.get("created_at"),
+            "state": state,
+        })
+    return result
+
+
+# ------------------------------------------------------------ verifiche
+def evaluate(prs, deployments, owners, ict_managers):
+    """Verifica i requisiti della procedura. Ritorna [(controllo, esito, nota)]."""
+    rows = []
+    lower = lambda s: s.lower()
+
+    rows.append((
+        "Modifiche rilasciate tramite Pull Request",
+        OK if prs else CHECK,
+        f"{len(prs)} PR integrate" if prs else "Nessuna PR trovata per il tag",
+    ))
+
+    selfapp = [p["number"] for p in prs
+               if p["reviewers"].get(p["author"]) == "APPROVED"]
+    rows.append((
+        "Nessuna auto-approvazione",
+        OK if prs and not selfapp else (KO if selfapp else CHECK),
+        f"Auto-approvate: {selfapp}" if selfapp else "",
+    ))
+
+    noapp = [p["number"] for p in prs
+             if not any(s == "APPROVED" and u != p["author"]
+                        for u, s in p["reviewers"].items())]
+    rows.append((
+        "Almeno un'approvazione di un revisore diverso dall'autore",
+        OK if prs and not noapp else (KO if noapp else CHECK),
+        f"PR senza approvazione: {noapp}" if noapp else "",
+    ))
+
+    if owners:
+        bad = [p["number"] for p in prs if lower(p["merged_by"]) not in owners]
+        rows.append((
+            "Merge eseguito da Deployment Owner / Backup",
+            OK if prs and not bad else (KO if bad else CHECK),
+            f"PR con merge non autorizzato: {bad}" if bad else "",
+        ))
+
+        bad_cross = []
+        for p in prs:
+            if lower(p["author"]) in owners:
+                others = owners - {lower(p["author"])}
+                approved = {lower(u) for u, s in p["reviewers"].items()
+                            if s == "APPROVED"}
+                if not (others & approved):
+                    bad_cross.append(p["number"])
+        rows.append((
+            "Approvazione incrociata se l'autore è un Deployment Owner",
+            OK if not bad_cross else KO,
+            f"PR senza approvazione incrociata: {bad_cross}" if bad_cross else "",
+        ))
+    else:
+        rows.append(("Merge eseguito da Deployment Owner / Backup", CHECK,
+                     "Variabile DEPLOYMENT_OWNER non configurata"))
+        rows.append(("Approvazione incrociata se l'autore è un Deployment Owner",
+                     CHECK, "Variabile DEPLOYMENT_OWNER non configurata"))
+
+    if deployments and owners:
+        bad_dep = [d["creator"] for d in deployments
+                   if lower(d["creator"]) not in owners]
+        rows.append((
+            "Deployment in produzione eseguito da Deployment Owner / Backup",
+            OK if not bad_dep else KO,
+            f"Eseguito da: {bad_dep}" if bad_dep else "",
+        ))
+    else:
+        rows.append(("Deployment in produzione eseguito da Deployment Owner / Backup",
+                     CHECK, "Nessun deployment GitHub registrato per il tag"))
+
+    approved_ict = sorted({
+        u for p in prs for u, s in p["reviewers"].items()
+        if s == "APPROVED" and lower(u) in ict_managers
+    })
+    rows.append((
+        "Autorizzazione formale dell'ICT Manager prima del deployment",
+        OK if approved_ict else TODO,
+        f"Approvata da {', '.join(approved_ict)}" if approved_ict
+        else "Non rilevabile da GitHub: inserire a mano",
+    ))
+    return rows
+
+
+# --------------------------------------------------------------- PDF
+def build_pdf(ctx):
+    styles = getSampleStyleSheet()
+    cell = ParagraphStyle("Cell", parent=styles["Normal"], fontSize=8, leading=10,
+                          wordWrap="CJK")
+    head = ParagraphStyle("Head", parent=cell, fontName="Helvetica-Bold")
+    title = ParagraphStyle("Title", parent=styles["Heading1"], fontSize=16,
+                           alignment=TA_CENTER, textColor=colors.black)
+    section = ParagraphStyle("Section", parent=styles["Heading2"], fontSize=10,
+                             alignment=TA_LEFT, textColor=colors.black, spaceAfter=6)
+
+    def p(value, style=cell):
+        text = escape(str(value)).replace("\n", "<br/>")
+        return Paragraph(text or " ", style)
+
+    def table(data, widths):
+        rows = [[p(v, head if i == 0 else cell) for v in row]
+                for i, row in enumerate(data)]
+        t = Table(rows, colWidths=widths, repeatRows=1, hAlign="CENTER")
+        t.setStyle(TableStyle([
+            ("GRID", (0, 0), (-1, -1), 0.75, colors.black),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ]))
+        return t
+
+    def footer(canvas, _doc):
+        canvas.setFont("Helvetica", 8)
+        canvas.drawString(36, 15, "Avanzamento - Rilascio PDF Software")
+        canvas.drawRightString(559, 15, f"N° {canvas.getPageNumber()}")
+
+    def make_canvas(filename, **kwargs):
+        from reportlab.pdfgen import canvas as cv
+        c = cv.Canvas(filename, **kwargs)
+        c.setTitle("ROADMAP RILASCIO PDF")
+        c.setAuthor(ctx["author_pdf"])
+        c.setSubject("ROADMAP RILASCIO PDF")
+        return c
+
+    prs, deps = ctx["prs"], ctx["deployments"]
+    story = []
+
+    header = Table(
+        [[p("EL.COM"),
+          Paragraph("<b>ROADMAP RILASCIO PDF</b>", title),
+          p(f"{ctx['tag']}\n{day(ctx['date'])}")]],
+        colWidths=[80, 350, 70], rowHeights=[60], hAlign="CENTER")
+    header.setStyle(TableStyle([
+        ("GRID", (0, 0), (-1, -1), 1, colors.black),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+    ]))
+    story += [header, Spacer(1, 15), Paragraph("INFORMAZIONI PROGETTO", section)]
+
+    authors = sorted({pr["author"] for pr in prs}) or [TODO]
+    first_open = min((pr["created_at"] for pr in prs if pr["created_at"]), default=None)
+    info = Table([
+        [p("Titolo Progetto:", head), p(ctx["release_name"])],
+        [p("Repository:", head), p(ctx["repo"])],
+        [p("Procedura:", head), p("Revisione 4 del 26/11/2026")],
+        [p("Sviluppatore/i (autori PR):", head), p(", ".join(authors))],
+        [p("Data inizio sviluppo:", head), p(day(first_open))],
+        [p("Data di fine:", head), p(day(ctx["date"]))],
+        [p("Commit del tag:", head), p(ctx["sha"][:12] or "N/D")],
+    ], colWidths=[180, 320], hAlign="CENTER")
+    info.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    story += [info, Spacer(1, 15)]
+
+    def add(heading, data, widths=(120, 120, 260)):
+        story.extend([Paragraph(heading, section), table(data, list(widths)),
+                      Spacer(1, 15)])
+
+    add("1. Analisi delle specifiche",
+        [["Data Apertura", "Data Completamento", "Note"], [TODO, TODO, TODO]])
+
+    add("2. Sviluppo", [["Data di apertura", "Data di completamento", "Branch / PR"]] + [
+        [day(pr["created_at"]), day(pr["merged_at"]),
+         f"#{pr['number']} {pr['branch']} (autore: {pr['author']})"]
+        for pr in prs] or [[TODO, TODO, TODO]])
+
+    add("3. Test autonomi dello sviluppatore",
+        [["Data di apertura", "Data di completamento", "Risultato"], [TODO, TODO, TODO]])
+
+    add("4. Validazione dei test (ICT Manager e Process Owner)",
+        [["Data di validazione", "Approvato da", "Esito Test"], [TODO, TODO, TODO]])
+
+    approvals = [(u, day(d), pr["number"]) for pr in prs
+                 for u, d in pr["approval_dates"].items()]
+    ict = [a for a in approvals if a[0].lower() in ctx["ict_managers"]]
+    add("5. Validazione per il rilascio (autorizzazione ICT Manager)",
+        [["Data di validazione", "Approvato da", "Note"]] + (
+            [[a[1], a[0], f"Approvazione su PR #{a[2]}"] for a in ict]
+            if ict else [[TODO, TODO, "Autorizzazione formale non rilevabile da GitHub"]]))
+
+    prod = [["Data di rilascio", "Responsabile Merge", "Deployment"]]
+    for pr in prs:
+        dep = "; ".join(
+            f"{d['environment']} – {d['creator']} – {d['state']}" for d in deps
+        ) or "Nessun deployment registrato"
+        prod.append([day(pr["merged_at"]),
+                     f"{pr['merged_by']} (PR #{pr['number']})", dep])
+    if len(prod) == 1:
+        prod.append([TODO, TODO, TODO])
+    add("6. Rilascio in produzione", prod)
+
+    add("7. Manutenzioni e aggiornamenti",
+        [["Feedback ricevuti", "Azioni correttive", "Note"], [TODO, TODO, TODO]])
+    add("8. Azioni correttive",
+        [["Descrizione azione", "Azioni correttive", "Note"], ["", "", ""]])
+
+    trace = [["PR", "Autore", "Revisori (stato)", "Merge"]]
+    for pr in prs:
+        revs = ", ".join(f"{u} ({s})" for u, s in pr["reviewers"].items()) or "Nessuno"
+        trace.append([f"#{pr['number']} {pr['title']}", pr["author"], revs,
+                      f"{pr['merged_by']}\n{day(pr['merged_at'])}"])
+    if len(trace) == 1:
+        trace.append(["Nessuna PR trovata", "", "", ""])
+    add("9. Tracciabilità GitHub", trace, (150, 70, 200, 80))
+
+    checks = [["Controllo", "Esito", "Note"]] + [list(r) for r in ctx["checks"]]
+    add("10. Verifica di conformità alla procedura", checks, (230, 80, 190))
+
+    doc = SimpleDocTemplate(ctx["pdf_filename"], pagesize=A4,
+                            rightMargin=36, leftMargin=36, topMargin=36,
+                            bottomMargin=36, title="ROADMAP RILASCIO PDF",
+                            author=ctx["author_pdf"])
+    doc.build(story, onFirstPage=footer, onLaterPages=footer,
+              canvasmaker=make_canvas)
+
+
+# ------------------------------------------------------------------ main
+def main():
+    repo = env("REPOSITORY")
+    tag = env("TAG_NAME")
+    owners = set(split_users(env("DEPLOYMENT_OWNER") + " " + env("BACKUP_DEPLOYMENT_OWNER")))
+    ict_managers = set(split_users(env("ICT_MANAGER")))
+
+    sha, prev, commits = find_commits(tag)
+    prs = collect_pull_requests(repo, commits)
+    deployments = collect_deployments(repo, sha)
+
+    safe_tag = re.sub(r"[^A-Za-z0-9._-]+", "-", tag).strip("-.") or "release"
+    ctx = {
+        "repo": repo,
+        "tag": tag,
+        "sha": sha,
+        "release_name": env("RELEASE_NAME", tag),
+        "date": env("RELEASE_DATE") or run(["date", "-u", "+%Y-%m-%dT%H:%M:%SZ"]),
+        "author_pdf": env("PDF_AUTHOR", "Ufficio IT"),
+        "prs": prs,
+        "deployments": deployments,
+        "ict_managers": ict_managers,
+        "checks": evaluate(prs, deployments, owners, ict_managers),
+        "pdf_filename": f"Scheda_Rilascio_{safe_tag}.pdf",
+    }
+    build_pdf(ctx)
+    print(f"PDF generato: {ctx['pdf_filename']} (tag precedente: {prev or 'nessuno'})")
+
+    failed = [c for c in ctx["checks"] if c[1] == KO]
+    if failed:
+        print("::warning::Controlli non conformi: " + "; ".join(c[0] for c in failed))
+
+
+if __name__ == "__main__":
+    main()

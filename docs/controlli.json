@@ -1,0 +1,98 @@
+[
+  {
+    "n": "5.1",
+    "controllo": "Controllo del codice sorgente",
+    "implementazione": "SI",
+    "descrizione": ""
+  },
+  {
+    "n": "5.2",
+    "controllo": "Gestione del repository",
+    "implementazione": "SI",
+    "descrizione": ""
+  },
+  {
+    "n": "5.3",
+    "controllo": "Revisione e analisi del codice",
+    "implementazione": "SI",
+    "descrizione": ""
+  },
+  {
+    "n": "5.4",
+    "controllo": "Gestione delle vulnerabilità",
+    "implementazione": "NO",
+    "descrizione": "Libreria N.Cafe 5.11.0 non applicabile"
+  },
+  {
+    "n": "5.5",
+    "controllo": "Bootstrapping",
+    "implementazione": "SI",
+    "descrizione": ""
+  },
+  {
+    "n": "5.6",
+    "controllo": "Gestione parametri di configurazione",
+    "implementazione": "SI",
+    "descrizione": "Gestione tramite file di configurazione"
+  },
+  {
+    "n": "5.7",
+    "controllo": "Cryptographic Agility",
+    "implementazione": "SI",
+    "descrizione": ""
+  },
+  {
+    "n": "5.8",
+    "controllo": "Gestione della memoria",
+    "implementazione": "SI",
+    "descrizione": ""
+  },
+  {
+    "n": "5.9",
+    "controllo": "Type-Safe Practices",
+    "implementazione": "SI",
+    "descrizione": ""
+  },
+  {
+    "n": "5.10",
+    "controllo": "Locality",
+    "implementazione": "SI",
+    "descrizione": ""
+  },
+  {
+    "n": "5.11",
+    "controllo": "Gestione degli errori",
+    "implementazione": "SI",
+    "descrizione": "Gestione delle eccezioni implementate"
+  },
+  {
+    "n": "5.12",
+    "controllo": "Interface Coding (API)",
+    "implementazione": "SI",
+    "descrizione": ""
+  },
+  {
+    "n": "5.13",
+    "controllo": "Session Management",
+    "implementazione": "NO",
+    "descrizione": "Applicazione stateless, nessuna sessione utente"
+  },
+  {
+    "n": "5.14",
+    "controllo": "Strumenti di cifratura",
+    "implementazione": "SI",
+    "descrizione": ""
+  },
+  {
+    "n": "5.15",
+    "controllo": "Input Validation",
+    "implementazione": "SI",
+    "descrizione": "Validazione degli input implementata"
+  },
+  {
+    "n": "5.16",
+    "controllo": "Output Validation",
+    "implementazione": "SI",
+    "descrizione": "Validazione degli output implementata"
+  }
+]

@@ -3,7 +3,7 @@
 richiesti dalla procedura (Revisione 4): autore, revisori, approvazioni,
 merge e deployment. Le informazioni non determinabili automaticamente
 restano "DA COMPILARE".
-"""
+""" 
 import json
 import os
 import re

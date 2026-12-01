@@ -3,7 +3,7 @@
 richiesti dalla procedura (Revisione 4): autore, revisori, approvazioni,
 merge e deployment. Le informazioni non determinabili automaticamente
 restano "DA COMPILARE".
-""" 
+"""
 import json
 import os
 import re
@@ -15,7 +15,14 @@ from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import (
+    KeepTogether,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
 TODO = "DA COMPILARE"
 OK = "CONFORME"
@@ -284,16 +291,21 @@ def build_pdf(ctx):
     story += [info, Spacer(1, 15)]
 
     def add(heading, data, widths=(120, 120, 260)):
-        story.extend([Paragraph(heading, section), table(data, list(widths)),
-                      Spacer(1, 15)])
+        # KeepTogether: titolo e tabella restano sulla stessa pagina
+        story.append(KeepTogether([Paragraph(heading, section),
+                                   table(data, list(widths)),
+                                   Spacer(1, 15)]))
 
     add("1. Analisi delle specifiche",
         [["Data Apertura", "Data Completamento", "Note"], [TODO, TODO, TODO]])
 
-    add("2. Sviluppo", [["Data di apertura", "Data di completamento", "Branch / PR"]] + [
+    dev_rows = [
         [day(pr["created_at"]), day(pr["merged_at"]),
          f"#{pr['number']} {pr['branch']} (autore: {pr['author']})"]
-        for pr in prs] or [[TODO, TODO, TODO]])
+        for pr in prs
+    ] or [[TODO, TODO, TODO]]
+    add("2. Sviluppo",
+        [["Data di apertura", "Data di completamento", "Branch / PR"]] + dev_rows)
 
     add("3. Test autonomi dello sviluppatore",
         [["Data di apertura", "Data di completamento", "Risultato"], [TODO, TODO, TODO]])

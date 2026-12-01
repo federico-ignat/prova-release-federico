@@ -21,20 +21,26 @@ on:
 permissions:
   contents: write
 
-jobs:
-  genera-pdf:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+concurrency:
+  group: modulo-controlli-${{ github.event.release.tag_name || inputs.tag_name }}
+  cancel-in-progress: false
 
+jobs:
+  verifica-major:
+    runs-on: ubuntu-latest
+    outputs:
+      tag_name: ${{ steps.check.outputs.tag_name }}
+      is_major: ${{ steps.check.outputs.is_major }}
     steps:
-      - name: Prepara il tag della release
-        id: metadata
+      - name: Verifica che sia una Major Release
+        id: check
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
           EVENT_TAG: ${{ github.event.release.tag_name }}
           INPUT_TAG: ${{ inputs.tag_name }}
         run: |
-          if [ "${{ github.event_name }}" = "release" ]; then
+          if [ "$EVENT_NAME" = "release" ]; then
             tag_name="${EVENT_TAG:-}"
           else
             tag_name="${INPUT_TAG:-}"
@@ -45,7 +51,45 @@ jobs:
             exit 1
           fi
 
+          # Major: vN.0 oppure vN.0.0 (adatta la regex al tuo schema di versionamento)
+          is_major=false
+          if [[ "$tag_name" =~ ^v?[0-9]+(\.0){1,2}$ ]]; then
+            is_major=true
+          fi
+          # Il lancio manuale serve per i test: genera sempre il documento
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            is_major=true
+          fi
+
+          if [ "$is_major" = "false" ]; then
+            echo "Il tag $tag_name non è una Major Release: modulo controlli non generato."
+          fi
+
           printf 'tag_name=%s\n' "$tag_name" >> "$GITHUB_OUTPUT"
+          printf 'is_major=%s\n' "$is_major" >> "$GITHUB_OUTPUT"
+
+  genera-pdf:
+    needs: verifica-major
+    if: needs.verifica-major.outputs.is_major == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout del codice
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verifica che il tag esista
+        shell: bash
+        env:
+          TAG_NAME: ${{ needs.verifica-major.outputs.tag_name }}
+        run: |
+          git fetch --tags --force
+          if ! git rev-parse --verify "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
+            echo "::error::Il tag ${TAG_NAME} non esiste nel repository."
+            exit 1
+          fi
 
       - name: Configura Python
         uses: actions/setup-python@v5
@@ -57,186 +101,25 @@ jobs:
 
       - name: Genera il modulo PDF compilabile
         env:
-          PROJECT_NAME: ${{ inputs.project_name }}
-          RESPONSIBLE_NAME: ${{ inputs.responsible_name }}
-        run: |
-          python - <<'PY'
-          import os
-          from reportlab.lib import colors
-          from reportlab.lib.pagesizes import A4, landscape
-          from reportlab.pdfgen import canvas
-          from reportlab.platypus import Paragraph
-
-          document_title = 'DOCUMENTO CONTROLLI'
-          filename = 'modulo-verifica-controlli.pdf'
-          project_name = os.environ.get('PROJECT_NAME', 'GitHub')
-          responsible_name = os.environ.get('RESPONSIBLE_NAME', 'Marco Favagrossa')
-          page_width, page_height = landscape(A4)
-          pdf = canvas.Canvas(filename, pagesize=landscape(A4))
-          form = pdf.acroForm
-          pdf.setTitle(document_title)
-          pdf.setSubject(document_title)
-          pdf.setAuthor(responsible_name)
-        
-          controls = [
-              ('5.1', 'Controllo del codice sorgente', 'SI', ''),
-              ('5.2', 'Gestione del repository', 'SI', ''),
-              ('5.3', 'Revisione e analisi del codice', 'SI', ''),
-              ('5.4', 'Gestione delle vulnerabilità', 'NO', 'Libreria N.Cafe 5.11.0 non applicabile'),
-              ('5.5', 'Bootstrapping', 'SI', ''),
-              ('5.6', 'Gestione parametri di configurazione', 'SI', 'Gestione tramite file di configurazione'),
-              ('5.7', 'Cryptographic Agility', 'SI', ''),
-              ('5.8', 'Gestione della memoria', 'SI', ''),
-              ('5.9', 'Type-Safe Practices', 'SI', ''),
-              ('5.10', 'Locality', 'SI', ''),
-              ('5.11', 'Gestione degli errori', 'SI', 'Gestione delle eccezioni implementate'),
-              ('5.12', 'Interface Coding (API)', 'SI', ''),
-              ('5.13', 'Session Management', 'NO', 'Applicazione stateless, nessuna sessione utente'),
-              ('5.14', 'Strumenti di cifratura', 'SI', ''),
-              ('5.15', 'Input Validation', 'SI', 'Validazione degli input implementata'),
-              ('5.16', 'Output Validation', 'SI', 'Validazione degli output implementata'),
-          ]
-
-          margin = 30
-          table_width = page_width - 2 * margin
-          column_widths = [42, 205, 95, table_width - 42 - 205 - 95]
-          header_height = 30
-          row_height = 42
-          headings = ['N°', 'Controllo', 'Implementazione', 'Descrizione']
-          pages = [controls[:8], controls[8:]]
-
-          def draw_page(page_number, page_controls):
-              pdf.setFillColor(colors.black)
-              if page_number == 1:
-                  pdf.setFont('Helvetica-Bold', 15)
-                  pdf.drawCentredString(page_width / 2, page_height - 34, 'DOCUMENTO APPLICABILITÀ CONTROLLI')
-                  pdf.setFont('Helvetica', 8)
-
-                  p_progetto = Paragraph(f"<b>Progetto:</b> Documento Applicabilità Dei Controlli ")
-                  p_progetto.wrap(500, 50)
-                  p_progetto.drawOn(pdf, margin, page_height - 62)
-                  p_resp = Paragraph(f"<b>Responsabile Ufficio IT:</b> Marco Favagrossa")
-                  p_resp.wrap(500, 50)
-                  p_resp.drawOn(pdf, margin, page_height - 78)
-                  
-                  table_top = page_height - 95
-              else:
-                  table_top = page_height - 28
-
-              table_bottom = table_top - header_height - len(page_controls) * row_height
-              xs = [margin]
-              for width in column_widths:
-                  xs.append(xs[-1] + width)
-
-              pdf.setFillColor(colors.lightgrey)
-              pdf.rect(margin, table_top - header_height, table_width, header_height, fill=1, stroke=0)
-              pdf.setStrokeColor(colors.black)
-              pdf.setLineWidth(0.7)
-
-              for x in xs:
-                  pdf.line(x, table_bottom, x, table_top)
-              pdf.line(margin, table_top, page_width - margin, table_top)
-              pdf.line(margin, table_top - header_height, page_width - margin, table_top - header_height)
-              pdf.line(margin, table_bottom, page_width - margin, table_bottom)
-
-              pdf.setFillColor(colors.black)
-              pdf.setFont('Helvetica-Bold', 8)
-              for index, heading in enumerate(headings):
-                  pdf.drawCentredString((xs[index] + xs[index + 1]) / 2, table_top - header_height / 2 - 3, heading)
-
-              for row_index, (number, title, status, description) in enumerate(page_controls):
-                  row_top = table_top - header_height - row_index * row_height
-                  row_bottom = row_top - row_height
-                  pdf.line(margin, row_bottom, page_width - margin, row_bottom)
-
-                  pdf.setFillColor(colors.black)
-                  pdf.setFont('Helvetica', 8)
-                  pdf.drawCentredString((xs[0] + xs[1]) / 2, row_bottom + row_height / 2 - 3, number)
-
-                  words = title.split()
-                  lines = []
-                  current_line = ''
-                  available_width = column_widths[1] - 12
-                  for word in words:
-                      candidate = f'{current_line} {word}'.strip()
-                      if pdf.stringWidth(candidate, 'Helvetica', 8) <= available_width:
-                          current_line = candidate
-                      else:
-                          if current_line:
-                              lines.append(current_line)
-                          current_line = word
-                  if current_line:
-                      lines.append(current_line)
-
-                  line_height = 10
-                  text_y = row_bottom + (row_height + (len(lines) - 1) * line_height) / 2 - 3
-                  for line in lines:
-                      pdf.drawString(xs[1] + 6, text_y, line)
-                      text_y -= line_height
-
-                  field_y = row_bottom + 9
-                  field_height = row_height - 18
-
-                  form.textfield(
-                      name=f'implementazione_{number.replace(".", "_")}',
-                      tooltip=f'Implementazione del controllo {number}',
-                      value=status,
-                      x=xs[2] + 5,
-                      y=field_y,
-                      width=column_widths[2] - 10,
-                      height=field_height,
-                      fontName='Helvetica',
-                      fontSize=8,
-                      textColor=colors.black,
-                      borderColor=colors.grey,
-                      fillColor=colors.white,
-                      borderWidth=0.6,
-                      forceBorder=True,
-                  )
-
-                  form.textfield(
-                      name=f'descrizione_{number.replace(".", "_")}',
-                      tooltip=f'Descrizione del controllo {number}',
-                      value=description,
-                      x=xs[3] + 5,
-                      y=field_y,
-                      width=column_widths[3] - 10,
-                      height=field_height,
-                      fontName='Helvetica',
-                      fontSize=8,
-                      textColor=colors.black,
-                      borderColor=colors.grey,
-                      fillColor=colors.white,
-                      borderWidth=0.6,
-                      fieldFlags='multiline',
-                      forceBorder=True,
-                  )
-
-              pdf.setFillColor(colors.black)
-              pdf.setFont('Helvetica', 8)
-              pdf.drawRightString(page_width - margin, 20, f'Pagina {page_number} di 2')
-
-          for page_number, page_controls in enumerate(pages, start=1):
-              draw_page(page_number, page_controls)
-              if page_number < len(pages):
-                  pdf.showPage()
-
-          pdf.save()
-          print(f'PDF creato: {filename}')
-          PY
+          TAG_NAME: ${{ needs.verifica-major.outputs.tag_name }}
+          PROJECT_NAME: ${{ inputs.project_name || github.event.repository.name }}
+          RESPONSIBLE_NAME: ${{ inputs.responsible_name || vars.RESPONSIBLE_NAME || 'Marco Favagrossa' }}
+          RELEASE_DATE: ${{ github.event.release.published_at }}
+          CONTROLS_FILE: docs/controlli.json
+        run: python3 scripts/genera_modulo_controlli.py
 
       - name: Allega il PDF alla Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.metadata.outputs.tag_name }}
-          files: modulo-verifica-controlli.pdf
+          tag_name: ${{ needs.verifica-major.outputs.tag_name }}
+          files: modulo-verifica-controlli_*.pdf
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Carica il PDF come artifact
+      - name: Conserva il PDF come artefatto della release
         uses: actions/upload-artifact@v4
         with:
-          name: modulo-verifica-controlli
-          path: modulo-verifica-controlli.pdf
+          name: modulo-verifica-controlli-${{ needs.verifica-major.outputs.tag_name }}
+          path: modulo-verifica-controlli_*.pdf
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 90
